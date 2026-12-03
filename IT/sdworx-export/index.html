@@ -243,9 +243,25 @@
           <input type="text" id="period" placeholder="AAAA-MM · vuoto = tutto" />
           <span class="desc">Tiene solo i movimenti di quel mese</span>
         </div>
+        <div class="field">
+          <label for="presRil">Codice presenza (rilevazione / ufficiale)</label>
+          <div style="display:flex;gap:6px">
+            <input type="text" class="code" id="presRil" value="ORD" style="flex:1" />
+            <input type="text" class="code" id="presUff" value="01" style="flex:1" />
+          </div>
+          <span class="desc"><code class="k">CodGiustificativoRilPres</code> / <code class="k">CodGiustificativoUfficiale</code> delle presenze</span>
+        </div>
+        <div class="field">
+          <label for="extraHol">Festività aggiuntive (opzionale)</label>
+          <input type="text" id="extraHol" placeholder="es. 2026-12-07 (santo patrono)" />
+          <span class="desc">Date AAAA-MM-GG separate da virgola, oltre alle festività nazionali</span>
+        </div>
       </div>
       <div style="margin-top:6px">
         <label class="check"><input type="checkbox" id="skipWknd" checked /> Escludi sabato e domenica nell'espansione dei periodi multi-giorno</label>
+      </div>
+      <div style="margin-top:6px">
+        <label class="check"><input type="checkbox" id="addPres" checked /> Aggiungi le presenze dedotte: per ogni giorno lavorativo del mese (lun-ven, escluse festività) ore per giornata meno le assenze del giorno. Vale per i dipendenti del file ferie e per tutti quelli dell'anagrafica incollata</label>
       </div>
     </div>
   </section>
@@ -582,6 +598,7 @@ $("#matchBtn").addEventListener("click",()=>{
     if(hit){d.code=hit.code;matched++;}else unresolved.push(nameOf(emp));
   }
   if(company&&!$("#coAz").value.trim())$("#coAz").value=company;
+  state.roster=entries;
   state.unresolved=unresolved;
   const tot=state.emps.size;
   setRosterInfo(`${matched}/${tot} abbinati${company?` · azienda ${company}`:""}${unresolved.length?` · ${unresolved.length} da completare`:""}`,matched===tot?"ok":"part");
@@ -624,6 +641,30 @@ function expand(row,hpd,skipWknd){
 }
 function hm(hours){let h=Math.floor(hours+1e-9);let m=Math.round((hours-h)*60);if(m===60){h++;m=0;}return[h,m];}
 
+/* ---------- presenze dedotte ---------- */
+function easter(y){const a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),
+  h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451),
+  mo=Math.floor((h+l-7*m+114)/31),da=((h+l-7*m+114)%31)+1;return new Date(y,mo-1,da);}
+function holidays(y,extra){
+  const s=new Set(["01-01","01-06","04-25","05-01","06-02","08-15","11-01","12-08","12-25","12-26"].map(x=>`${y}-${x}`));
+  if(y>=2026)s.add(`${y}-10-04`); // San Francesco, festa nazionale dal 2026 (L. 151/2025)
+  const em=easter(y);em.setDate(em.getDate()+1);s.add(fmtDate(em)); // Pasquetta
+  for(const x of String(extra||"").split(/[,;\s]+/))if(/^\d{4}-\d{2}-\d{2}$/.test(x))s.add(x);
+  return s;
+}
+function workDays(month,extra){ // month "YYYY-MM"
+  const[y,mo]=month.split("-").map(Number);const hol=holidays(y,extra);const out=[];
+  for(let d=new Date(y,mo-1,1);d.getMonth()===mo-1;d.setDate(d.getDate()+1)){
+    const wd=d.getDay(),k=fmtDate(d);if(wd!==0&&wd!==6&&!hol.has(k))out.push(k);
+  }
+  return out;
+}
+function presMonth(byEmp){ // mese di riferimento: periodo, altrimenti il mese con più movimenti
+  const p=$("#period").value.trim();if(/^\d{4}-\d{2}$/.test(p))return p;
+  const c=new Map();for(const a of byEmp.values())for(const m of a){const k=m.date.slice(0,7);c.set(k,(c.get(k)||0)+1);}
+  return[...c.entries()].sort((a,b)=>b[1]-a[1])[0]?.[0]||"";
+}
+
 /* ---------- build XML ---------- */
 function companyCodeXml(code){const c=String(code).trim();return /^\d+$/.test(c)?c.padStart(6,"0"):c;}
 function empCodeXml(code,format){
@@ -656,6 +697,31 @@ function buildXml(){
   }
   for(const t of missType)warns.push(["c",`Tipologia senza codice, righe escluse: "${t}".`]);
   if(missEmp.size)warns.push(["c",`${missEmp.size} dipendenti senza codice: relative righe escluse.`]);
+  let presTot=0;
+  if($("#addPres").checked){
+    const month=presMonth(byEmp);
+    const ril=$("#presRil").value.trim(),uff=$("#presUff").value.trim();
+    if(!month)warns.push(["c","Presenze non generate: indica il periodo AAAA-MM."]);
+    else if(!ril||!uff)warns.push(["c","Presenze non generate: codice presenza mancante."]);
+    else{
+      if(!$("#period").value.trim())warns.push(["w",`Presenze calcolate sul mese ${month} (dedotto dalle assenze): indica il periodo per fissarlo.`]);
+      const codes=new Set(byEmp.keys());
+      for(const[e,d]of state.emps)if(d.code)codes.add(empCodeXml(d.code,empFormat));
+      for(const r of state.roster||[])codes.add(empCodeXml(r.code,empFormat));
+      const days=workDays(month,$("#extraHol").value);
+      for(const ec of codes){
+        const absMin=new Map();
+        for(const m of byEmp.get(ec)||[])absMin.set(m.date,(absMin.get(m.date)||0)+m.h*60+m.m);
+        for(const day of days){
+          const min=Math.round(hpd*60)-(absMin.get(day)||0);if(min<=0)continue;
+          if(!byEmp.has(ec))byEmp.set(ec,[]);
+          byEmp.get(ec).push({pres:true,ril,code:uff,date:day,h:Math.floor(min/60),m:min%60});presTot++;
+        }
+      }
+      if(!(state.roster||[]).length)warns.push(["w","Anagrafica non incollata: presenze generate solo per i dipendenti con almeno un'assenza nel file."]);
+      warns.push(["w",`Presenze: ${days.length} giorni lavorativi a ${hpd} ore (part-time non gestiti: verificali a mano).`]);
+    }
+  }
   // sort movimenti by date within employee
   for(const arr of byEmp.values())arr.sort((a,b)=>a.date.localeCompare(b.date));
   let xml='<?xml version="1.0" encoding="utf-8"?>\n<Fornitura>\n';
@@ -664,6 +730,17 @@ function buildXml(){
     xml+=`    <Movimenti GenerazioneAutomaticaDaTeorico="N">\n`;
     for(const m of movs){
       xml+=`      <Movimento>\n`;
+      if(m.pres){
+        xml+=`        <CodGiustificativoRilPres>${esc(m.ril)}</CodGiustificativoRilPres>\n`;
+        xml+=`        <CodGiustificativoUfficiale>${esc(m.code)}</CodGiustificativoUfficiale>\n`;
+        xml+=`        <Data>${m.date}</Data>\n`;
+        xml+=`        <NumOre>${m.h}</NumOre>\n`;
+        xml+=`        <NumMinuti>${pad(m.m)}</NumMinuti>\n`;
+        xml+=`        <NumMinutiInCentesimi>${pad(Math.round(m.m*100/60))}</NumMinutiInCentesimi>\n`;
+        xml+=`        <GiornoDiRiposo>N</GiornoDiRiposo>\n`;
+        xml+=`        <GiornoChiusuraStraordinari>N</GiornoChiusuraStraordinari>\n`;
+        xml+=`      </Movimento>\n`;continue;
+      }
       xml+=`        <CodGiustificativoRilPres>${esc(m.code)}</CodGiustificativoRilPres>\n`;
       xml+=`        <CodGiustificativoUfficiale>${esc(m.code)}</CodGiustificativoUfficiale>\n`;
       xml+=`        <Data>${m.date}</Data>\n`;
@@ -674,7 +751,7 @@ function buildXml(){
     xml+=`    </Movimenti>\n  </Dipendente>\n`;
   }
   xml+='</Fornitura>\n';
-  return{xml,warns,stats:{emps:byEmp.size,mov:movTot,excl}};
+  return{xml,warns,stats:{emps:byEmp.size,mov:movTot+presTot,pres:presTot,excl}};
 }
 
 /* ---------- summary + generate ---------- */
@@ -699,7 +776,7 @@ $("#genBtn").addEventListener("click",()=>{
   $("#preview").innerHTML=highlight(xml);
   const wl=$("#warns");wl.innerHTML="";
   const ok=document.createElement("li");ok.className="w";ok.style.background="var(--ok-wash)";
-  ok.innerHTML=`<span class="ic" style="color:var(--ok)">✓</span><span>Generati <b>${stats.mov}</b> movimenti per <b>${stats.emps}</b> dipendenti.${stats.excl?` <b>${stats.excl}</b> righe escluse (vedi sotto).`:""}</span>`;
+  ok.innerHTML=`<span class="ic" style="color:var(--ok)">✓</span><span>Generati <b>${stats.mov}</b> movimenti (di cui <b>${stats.pres}</b> presenze) per <b>${stats.emps}</b> dipendenti.${stats.excl?` <b>${stats.excl}</b> righe escluse (vedi sotto).`:""}</span>`;
   wl.appendChild(ok);
   for(const[lvl,msg]of warns){const li=document.createElement("li");li.className=lvl;
     li.innerHTML=`<span class="ic">${lvl==="c"?"!":"·"}</span><span>${esc(msg)}</span>`;wl.appendChild(li);}
