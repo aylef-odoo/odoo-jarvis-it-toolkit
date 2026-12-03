@@ -38,12 +38,14 @@ function generator(company, employee, format = '7', opts = {}) {
   context.employeeCode = employee;
   context.rows = opts.rows || [['Mario Rossi', 'Ferie', '2026-09-01', '2026-09-01', '1 giorno', 'Approvata']];
   context.roster = opts.roster || [];
+  context.rosterHasEnd = !!opts.rosterHasEnd;
   vm.runInContext(`
     state.col = { employee: 0, type: 1, start: 2, end: 3, dur: 4, stato: 5 };
     state.rows = rows;
     state.emps.set('Mario Rossi', { code: employeeCode });
     state.types.set('Ferie', { code: 'FER' });
     state.roster = roster;
+    state.rosterHasEnd = rosterHasEnd;
   `, context);
   return vm.runInContext('buildXml().xml', context);
 }
@@ -106,4 +108,42 @@ test('Pasquetta 2027 esclusa', () => {
   const xml = generator('9', '10', '7', { pres: true, period: '2027-03', rows: [] });
   assert.doesNotMatch(xml, /<Data>2027-03-29<\/Data>/);
   assert.match(xml, /<Data>2027-03-30<\/Data>/);
+});
+
+test('cessati e assunti nel mese: presenze solo dentro il rapporto di lavoro', () => {
+  const xml = generator('9', '10', '7', {
+    pres: true, period: '2026-12', rows: [],
+    roster: [
+      { code: '10', tokens: ['mario', 'rossi'], key: 'mario rossi', hire: '2020-01-01', end: '' },
+      { code: '30', tokens: ['anna', 'bianchi'], key: 'anna bianchi', hire: '2019-03-01', end: '2026-11-30' },
+      { code: '40', tokens: ['luca', 'neri'], key: 'luca neri', hire: '2026-12-14', end: '' },
+      { code: '50', tokens: ['sara', 'gialli'], key: 'sara gialli', hire: '2018-01-01', end: '2026-12-04' },
+    ],
+    rosterHasEnd: true,
+  });
+  const count = (code) => {
+    const part = xml.split(`CodDipendenteUfficiale="${code}"`)[1];
+    if (!part) return 0;
+    return (part.split('</Dipendente>')[0].match(/<CodGiustificativoRilPres>ORD</g) || []).length;
+  };
+  assert.equal(count('0000030'), 0); // cessata a novembre: nessun nodo
+  assert.doesNotMatch(xml, /CodDipendenteUfficiale="0000030"/);
+  assert.equal(count('0000010'), 21); // dicembre 2026: 23 lun-ven meno 8 e 25
+  assert.equal(count('0000040'), 13); // dal 14/12: 14-18, 21-24 (25 festivo), 28-31 = 5+4+4
+  assert.equal(count('0000050'), 4);  // fino al 4/12: 1-4
+});
+
+test('anagrafica Ele DIP: lette data assunzione e cessazione', () => {
+  const html2 = html;
+  const document = { querySelector: () => ({ addEventListener() {}, value: '', checked: false }), querySelectorAll: () => [] };
+  const ctx = vm.createContext({ document });
+  vm.runInContext(html2.match(/<script>([\s\S]*?)<\/script>/)[1], ctx);
+  ctx.text = 'Codice azienda;Denominazione;Data inizio periodo;Data fine periodo;Dipendente;Cognome;Nome;Codice fiscale;Data assunzione;Data cessazione\n'
+    + '000123;DITTA DEMO SRL;01/12/2026;31/12/2026;0000001;ROSSI;PIPPO;XXX;01/01/2019;\n'
+    + '000123;DITTA DEMO SRL;01/12/2026;31/12/2026;0000002;BIANCHI;ANNA;YYY;01/03/2020;30/11/2026\n';
+  const r = vm.runInContext('parseRoster(text)', ctx);
+  assert.equal(r.hasEnd, true);
+  assert.equal(r.entries[0].hire, '2019-01-01');
+  assert.equal(r.entries[0].end, '');
+  assert.equal(r.entries[1].end, '2026-11-30');
 });
