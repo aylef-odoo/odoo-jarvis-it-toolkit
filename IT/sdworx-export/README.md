@@ -10,6 +10,7 @@ Browser tool that turns an Odoo **`hr.leave` export** (the *Ferie / Time Off* li
 * **Expands multi-day leaves** into one `<Movimento>` per working day (weekends optionally skipped), e.g. a 14-day sick leave becomes 14 daily 8h movements; `16:00 ore` over two days becomes 8h + 8h.
 * Fills the codes the leave export does **not** contain by pasting the Zucchetti `Ele DIP` roster: employee code (`CodDipendenteUfficiale`) matched by name and company code (`CodAziendaUfficiale`) read straight from the roster. The leave-type → justification code (`CodGiustificativo*`) is pre-filled with sensible guesses in an editable table.
 * Groups every movement under its `<Dipendente>` and outputs a downloadable XML.
+* **Deduces attendances** (on by default): the leave export only holds absences, so for every working day of the month (Mon-Fri, Italian national holidays and optional extra dates such as the patron saint excluded) it adds an `ORD` / `01` movement with *hours per day minus that day's absences*. It covers the employees of the leave file and every employee of the pasted `Ele DIP` roster, so people with no absence get their attendances too. The month is the *Period* field, or the month with the most absences when empty. Part-time schedules are not handled (same hours per day for everyone).
 
 ## 🧭 Output layout
 
@@ -27,6 +28,21 @@ Browser tool that turns an Odoo **`hr.leave` export** (the *Ferie / Time Off* li
     </Movimenti>
   </Dipendente>
 </Fornitura>
+```
+
+Attendance movements use the extended layout:
+
+```xml
+<Movimento>
+  <CodGiustificativoRilPres>ORD</CodGiustificativoRilPres>
+  <CodGiustificativoUfficiale>01</CodGiustificativoUfficiale>
+  <Data>2026-10-01</Data>
+  <NumOre>8</NumOre>
+  <NumMinuti>00</NumMinuti>
+  <NumMinutiInCentesimi>00</NumMinutiInCentesimi>
+  <GiornoDiRiposo>N</GiornoDiRiposo>
+  <GiornoChiusuraStraordinari>N</GiornoChiusuraStraordinari>
+</Movimento>
 ```
 
 Field origins (same mapping as the Odoo module):
