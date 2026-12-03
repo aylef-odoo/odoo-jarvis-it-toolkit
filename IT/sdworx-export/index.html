@@ -548,26 +548,30 @@ function normTokens(s){
 const keyOf=t=>[...t].sort().join(" ");
 function parseRoster(text){
   const lines=text.split(/\r?\n/).map(l=>l.replace(/\s+$/,"")).filter(l=>l.trim());
-  if(!lines.length)return{entries:[],company:""};
+  if(!lines.length)return{entries:[],company:"",hasHire:false,hasEnd:false};
   let d=";",best=-1;
   for(const c of[";","\t",","]){const n=lines[0].split(c).length-1;if(n>best){best=n;d=c;}}
   const sp=l=>l.split(d).map(c=>c.replace(/^"|"$/g,"").trim());
   const low=sp(lines[0]).map(x=>x.toLowerCase());
   const hasH=low.some(h=>/cognome|dipendent|matricola/.test(h));
-  let iCode=-1,iCog=-1,iNom=-1,iAz=-1,body;
+  let iCode=-1,iCog=-1,iNom=-1,iAz=-1,iHire=-1,iEnd=-1,body;
   if(hasH){
     iCode=low.findIndex(h=>/^dipendent|matricola/.test(h));
     if(iCode<0)iCode=low.findIndex(h=>/\bcodice\b/.test(h)&&!/azienda|fiscale/.test(h));
     iCog=low.findIndex(h=>/cognome/.test(h));
     iNom=low.findIndex(h=>/^nome$/.test(h));
     iAz=low.findIndex(h=>/codice azienda/.test(h));
+    iHire=low.findIndex(h=>/assunz/.test(h));
+    iEnd=low.findIndex(h=>/cessaz|licenz|dimiss|fine rapporto|data uscita/.test(h));
     body=lines.slice(1).map(sp);
   }else body=lines.map(sp);
   const entries=[];let company="";
   for(const r of body){
     if(!r.length||r.every(x=>!x))continue;
-    let code="",tokens=[];
+    let code="",tokens=[],hire=null,end=null;
     if(hasH){
+      if(iHire>=0)hire=toDate(r[iHire]||"");
+      if(iEnd>=0)end=toDate(r[iEnd]||"");
       code=(r[iCode]||"").trim();
       tokens=[...normTokens(r[iNom]||""),...normTokens(r[iCog]||"")];
       if(iAz>=0&&!company&&r[iAz])company=r[iAz].trim();
@@ -578,13 +582,13 @@ function parseRoster(text){
     }
     code=code.replace(/["']/g,"").trim();
     if(/[;,\t]/.test(code))code=code.split(/[;,\t]/)[0].trim(); // safety net: code must never hold a delimiter
-    if(code&&tokens.length)entries.push({code,tokens,key:keyOf(tokens)});
+    if(code&&tokens.length)entries.push({code,tokens,key:keyOf(tokens),hire:hire?fmtDate(hire):"",end:end?fmtDate(end):""});
   }
-  return{entries,company};
+  return{entries,company,hasHire:iHire>=0,hasEnd:iEnd>=0};
 }
 $("#matchBtn").addEventListener("click",()=>{
   if(!state.emps.size){alert("Carica prima il file ferie.");return;}
-  const{entries,company}=parseRoster($("#roster").value);
+  const{entries,company,hasHire,hasEnd}=parseRoster($("#roster").value);
   if(!entries.length){setRosterInfo("Nessuna riga valida nell'anagrafica","part");return;}
   const byKey=new Map();for(const e of entries)byKey.set(e.key,e);
   let matched=0;const unresolved=[];
@@ -598,7 +602,7 @@ $("#matchBtn").addEventListener("click",()=>{
     if(hit){d.code=hit.code;matched++;}else unresolved.push(nameOf(emp));
   }
   if(company&&!$("#coAz").value.trim())$("#coAz").value=company;
-  state.roster=entries;
+  state.roster=entries;state.rosterHasEnd=hasEnd;state.rosterHasHire=hasHire;
   state.unresolved=unresolved;
   const tot=state.emps.size;
   setRosterInfo(`${matched}/${tot} abbinati${company?` · azienda ${company}`:""}${unresolved.length?` · ${unresolved.length} da completare`:""}`,matched===tot?"ok":"part");
@@ -709,15 +713,25 @@ function buildXml(){
       for(const[e,d]of state.emps)if(d.code)codes.add(empCodeXml(d.code,empFormat));
       for(const r of state.roster||[])codes.add(empCodeXml(r.code,empFormat));
       const days=workDays(month,$("#extraHol").value);
+      // rapporto di lavoro dall'anagrafica: se il codice compare più volte (riassunzione) vale l'assunzione più recente
+      const span=new Map();
+      for(const r of state.roster||[]){const k=empCodeXml(r.code,empFormat),o=span.get(k);
+        if(!o||(r.hire||"")>(o.hire||""))span.set(k,{hire:r.hire,end:r.end});}
+      let outOfForce=0;
       for(const ec of codes){
+        const sp=span.get(ec)||{};
+        const inForce=days.filter(d=>(!sp.hire||d>=sp.hire)&&(!sp.end||d<=sp.end));
+        if(!inForce.length){outOfForce++;continue;}
         const absMin=new Map();
         for(const m of byEmp.get(ec)||[])absMin.set(m.date,(absMin.get(m.date)||0)+m.h*60+m.m);
-        for(const day of days){
+        for(const day of inForce){
           const min=Math.round(hpd*60)-(absMin.get(day)||0);if(min<=0)continue;
           if(!byEmp.has(ec))byEmp.set(ec,[]);
           byEmp.get(ec).push({pres:true,ril,code:uff,date:day,h:Math.floor(min/60),m:min%60});presTot++;
         }
       }
+      if(outOfForce)warns.push(["w",`${outOfForce} dipendenti non in forza nel mese (cessati o non ancora assunti): nessuna presenza.`]);
+      if((state.roster||[]).length&&!state.rosterHasEnd)warns.push(["c","Anagrafica senza colonna di cessazione: i cessati ricevono le presenze. Togli le loro righe dall'anagrafica o esporta anche la data di cessazione."]);
       if(!(state.roster||[]).length)warns.push(["w","Anagrafica non incollata: presenze generate solo per i dipendenti con almeno un'assenza nel file."]);
       warns.push(["w",`Presenze: ${days.length} giorni lavorativi a ${hpd} ore (part-time non gestiti: verificali a mano).`]);
     }
